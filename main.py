@@ -1,53 +1,73 @@
 import json
 import os
-from dotenv import load_dotenv
-from fastapi import FastAPI, Request, Depends, HTTPException
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel
+
 import firebase_admin
-from firebase_admin import auth, credentials, firestore
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from firebase_admin import auth, credentials, firestore_async
 from google.cloud.firestore_v1 import FieldFilter
-from groq import Groq
+from groq import AsyncGroq
+from pydantic import UUID4, BaseModel, Field
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
 
 load_dotenv()
-
-app = FastAPI()
-security = HTTPBearer()
 
 service_account_info = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
 cred = credentials.Certificate(service_account_info)
 firebase_admin.initialize_app(cred)
-db = firestore.client()
-client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+db = firestore_async.client()
+
+client = AsyncGroq(api_key=os.environ.get("GROQ_API_KEY"))
+
+security = HTTPBearer(auto_error=False)
 
 
-class ChatRequest(BaseModel):
-    chat_id: str
-    message: str
-
-
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+def verify_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)):
+    if credentials is None:
+        return None
     try:
-        decoded = auth.verify_id_token(credentials.credentials)
-        return decoded
+        return auth.verify_id_token(credentials.credentials)
     except auth.ExpiredIdTokenError:
         raise HTTPException(status_code=401, detail="Token expired")
     except auth.InvalidIdTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
 
-def get_message_history(db, chat_id, limit=10):
+def get_user_id(request: Request) -> str:
+    decoded = getattr(request.state, "decoded_token", None)
+    if decoded:
+        return decoded["uid"]
+    return get_remote_address(request)
+
+
+app = FastAPI()
+limiter = Limiter(key_func=get_user_id, default_limits=["100/minute"])
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
+
+class ChatRequest(BaseModel):
+    chat_id: UUID4
+    message: str = Field(max_length=1000)
+
+
+async def get_message_history(db, chat_id, limit=10):
     docs = (
         db.collection("messages")
         .where(filter=FieldFilter("chatId", "==", chat_id))
-        .order_by("timestamp", direction="ASCENDING")
+        .order_by("timestamp", direction="DESCENDING")
         .limit(limit)
         .select(["role", "prompt", "ragResponse"])
         .stream()
     )
 
     messages = []
-    for doc in docs:
+    async for doc in docs:
         data = doc.to_dict()
         prompt = data.get("prompt")
         response = data.get("ragResponse")
@@ -57,6 +77,7 @@ def get_message_history(db, chat_id, limit=10):
         if response and response != "offlinePrompt":
             messages.append({"role": "assistant", "content": response})
 
+    messages.reverse()
     return messages
 
 
@@ -66,16 +87,24 @@ async def root():
 
 
 @app.post("/chat/")
-async def chat(request: ChatRequest, user=Depends(verify_token)):
+@limiter.limit("30/minute")
+@limiter.limit("1000/day")
+async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
     try:
-        messages = get_message_history(db, request.chat_id)
+        history = await get_message_history(db, body.chat_id)
+        messages = [
+            {
+                "role": "system",
+                "content": "You are a helpful and expert Plant Doctor. Provide accurate advice on plant care, pest control, and disease diagnosis.",
+            }
+        ]
+        messages.extend(history)
+        messages.append({"role": "user", "content": body.message})
 
-        messages.append({"role": "user", "content": request.message})
-
-        completion = client.chat.completions.create(
+        completion = await client.chat.completions.create(
             model="llama-3.3-70b-versatile", messages=messages
         )
 
         return {"response": completion.choices[0].message.content}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Internal Server Error")
