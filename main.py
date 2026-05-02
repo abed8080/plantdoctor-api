@@ -91,7 +91,7 @@ async def root():
 @limiter.limit("1000/day")
 async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
     try:
-        history = await get_message_history(db, body.chat_id)
+        history = await get_message_history(db, str(body.chat_id))
         messages = [
             {
                 "role": "system",
