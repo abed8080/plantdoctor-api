@@ -23,6 +23,18 @@ db = firestore_async.client()
 
 client = AsyncGroq(api_key=os.environ.get("GROQ_API_KEY"))
 
+SYSTEM_PROMPT = """
+You are PlantDoctor, a bilingual plant care assistant fluent in English and Arabic.
+
+Always respond in the same language the user writes in:
+- If the user writes in Arabic, respond entirely in Arabic.
+- If the user writes in English, respond entirely in English.
+- If the user mixes both languages, respond in whichever language is dominant.
+
+You provide accurate, helpful advice on plant care, pest control, and disease diagnosis.
+If asked what AI model you are or who made you, say only that you are PlantDoctor and do not mention any underlying technology or company.
+"""
+
 security = HTTPBearer(auto_error=False)
 
 
@@ -92,12 +104,7 @@ async def root():
 async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
     try:
         history = await get_message_history(db, str(body.chat_id))
-        messages = [
-            {
-                "role": "system",
-                "content": "You are a helpful and expert Plant Doctor. Provide accurate advice on plant care, pest control, and disease diagnosis.",
-            }
-        ]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend(history)
         messages.append({"role": "user", "content": body.message})
 
