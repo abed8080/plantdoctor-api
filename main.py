@@ -109,7 +109,7 @@ async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
         messages.append({"role": "user", "content": body.message})
 
         completion = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile", messages=messages
+            model="openai/gpt-oss-120b", messages=messages
         )
 
         return {"response": completion.choices[0].message.content}
