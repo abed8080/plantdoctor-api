@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth, credentials, firestore_async
 from google.cloud.firestore_v1 import FieldFilter
-from groq import AsyncGroq
+from openai import AsyncOpenAI
 from pydantic import UUID4, BaseModel, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -21,7 +21,10 @@ cred = credentials.Certificate(service_account_info)
 firebase_admin.initialize_app(cred)
 db = firestore_async.client()
 
-client = AsyncGroq(api_key=os.environ.get("GROQ_API_KEY"))
+client = AsyncOpenAI(
+    base_url="https://api.groq.com/openai/v1",
+    api_key=os.environ.get("GROQ_API_KEY"),
+)
 
 SYSTEM_PROMPT = """
 You are PlantDoctor, a bilingual plant care assistant fluent in English and Arabic.
@@ -108,10 +111,10 @@ async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
         messages.extend(history)
         messages.append({"role": "user", "content": body.message})
 
-        completion = await client.chat.completions.create(
+        chat_completion = await client.chat.completions.create(
             model="openai/gpt-oss-120b", messages=messages
         )
 
-        return {"response": completion.choices[0].message.content}
+        return {"response": chat_completion.choices[0].message.content}
     except Exception:
         raise HTTPException(status_code=500, detail="Internal Server Error")
