@@ -59,7 +59,10 @@ def get_user_id(request: Request) -> str:
     return get_remote_address(request)
 
 
-app = FastAPI()
+app = FastAPI(
+    title="PlantDoctor API", description="Backend API for the PlantDoctor mobile app"
+)
+
 limiter = Limiter(key_func=get_user_id, default_limits=["100/minute"])
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
