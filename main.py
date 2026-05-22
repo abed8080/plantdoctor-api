@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 import firebase_admin
@@ -15,6 +16,9 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 load_dotenv()
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 service_account_info = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
 cred = credentials.Certificate(service_account_info)
@@ -58,25 +62,27 @@ BEHAVIOR RULES:
 * Avoid giving dangerous or harmful agricultural advice
 """
 
-security = HTTPBearer(auto_error=False)
-
-
-def verify_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)):
-    if credentials is None:
-        return None
-    try:
-        return auth.verify_id_token(credentials.credentials)
-    except auth.ExpiredIdTokenError:
-        raise HTTPException(status_code=401, detail="Token expired")
-    except auth.InvalidIdTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
 
 def get_user_id(request: Request) -> str:
-    decoded = getattr(request.state, "decoded_token", None)
-    if decoded:
-        return decoded["uid"]
+    auth_header = request.headers.get("Authorization")
+    if auth_header:
+        return auth_header
     return get_remote_address(request)
+
+
+security = HTTPBearer()
+
+
+async def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    try:
+        decoded_token = auth.verify_id_token(credentials.credentials)
+        return decoded_token
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 app = FastAPI(
@@ -94,10 +100,11 @@ class ChatRequest(BaseModel):
     message: str = Field(max_length=1000)
 
 
-async def get_message_history(db, chat_id, limit=10):
+async def get_message_history(db, chat_id: str, user_id: str, limit=10):
     docs = (
         db.collection("messages")
         .where(filter=FieldFilter("chatId", "==", chat_id))
+        .where(filter=FieldFilter("userId", "==", user_id))
         .order_by("timestamp", direction="DESCENDING")
         .limit(limit)
         .select(["role", "prompt", "ragResponse"])
@@ -127,9 +134,12 @@ async def root():
 @app.post("/chat/")
 @limiter.limit("30/minute")
 @limiter.limit("1000/day")
-async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
+async def chat(
+    request: Request, body: ChatRequest, token: dict = Depends(verify_token)
+):
+    user_id = token.get("uid")
     try:
-        history = await get_message_history(db, str(body.chat_id))
+        history = await get_message_history(db, str(body.chat_id), user_id)
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend(history)
         messages.append({"role": "user", "content": body.message})
@@ -139,5 +149,6 @@ async def chat(request: Request, body: ChatRequest, user=Depends(verify_token)):
         )
 
         return {"response": chat_completion.choices[0].message.content}
-    except Exception:
+    except Exception as e:
+        logger.error(f"Error in chat endpoint: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal Server Error")
