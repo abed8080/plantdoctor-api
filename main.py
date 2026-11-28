@@ -131,7 +131,7 @@ async def root():
     return {"status": "ok"}
 
 
-@app.post("/chat/")
+@app.post("/chat")
 @limiter.limit("30/minute")
 @limiter.limit("1000/day")
 async def chat(
